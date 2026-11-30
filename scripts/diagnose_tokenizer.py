@@ -157,7 +157,10 @@ def main() -> None:
             )
             for level, ids in enumerate(codes):
                 latent += resize_sequence(tokenizer.codebooks[level](ids), tokenizer.seq_len)
-                decoded = tokenizer.decode_latents(latent).argmax(dim=-1).cpu().tolist()
+                if tokenizer.lossless_final_level and level == len(codes) - 1:
+                    decoded = ids.detach().cpu().tolist()
+                else:
+                    decoded = tokenizer.decode_latents(latent).argmax(dim=-1).cpu().tolist()
                 for row_index, ids_row in enumerate(decoded):
                     expected = decode_bytes(targets[row_index].detach().cpu().tolist())
                     actual = decode_bytes(ids_row)
@@ -191,6 +194,11 @@ def main() -> None:
         "tokenizer_sha256": sha256(tokenizer_path),
         "data_sha256": sha256(data_path),
         "device": selected_device,
+        "decoding_mode": (
+            "lossless_final_level"
+            if tokenizer.lossless_final_level
+            else "latent_decoder"
+        ),
         "validation_pairs_available": len(validation),
         "pairs_evaluated": sample_count,
         "tokenizer_config": config,

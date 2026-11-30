@@ -1,0 +1,45 @@
+{
+  "teacher_model": "qwen-teacher",
+  "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+  "seed": 42,
+  "groups_per_family": 1,
+  "max_steps": 8,
+  "prefix_bytes": 510,
+  "seq_len": 256,
+  "temperature": 0.1,
+  "json_mode": true,
+  "accepted_episodes": 2,
+  "rejected_episodes": 2,
+  "rows": 11,
+  "unique_prompts": 11,
+  "episodes": [
+    {
+      "group": "teacher:add:case0000",
+      "status": "rejected",
+      "reason": "repeated_action",
+      "steps": 5
+    },
+    {
+      "group": "teacher:reverse:case0001",
+      "status": "accepted",
+      "steps": 5,
+      "completion_tokens": 695,
+      "elapsed_seconds": 471.757
+    },
+    {
+      "group": "teacher:uppercase:case0002",
+      "status": "rejected",
+      "reason": "step_limit",
+      "steps": 8,
+      "completion_tokens": 910,
+      "elapsed_seconds": 672.095
+    },
+    {
+      "group": "teacher:is_even:case0003",
+      "status": "accepted",
+      "steps": 6,
+      "completion_tokens": 543,
+      "elapsed_seconds": 437.327
+    }
+  ]
+}

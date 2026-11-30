@@ -1,0 +1,50 @@
+{
+  "teacher_model": "qwen-teacher",
+  "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+  "seed": 43,
+  "groups_per_family": 1,
+  "families": [
+    "add",
+    "uppercase"
+  ],
+  "max_steps": 8,
+  "prefix_bytes": 510,
+  "seq_len": 256,
+  "temperature": 0.1,
+  "json_mode": true,
+  "accepted_episodes": 2,
+  "rejected_episodes": 0,
+  "rows": 11,
+  "unique_prompts": 11,
+  "episodes": [
+    {
+      "group": "teacher:seed43:add:case0000",
+      "status": "accepted",
+      "steps": 6,
+      "action_types": [
+        "read_file",
+        "write_file",
+        "read_file",
+        "write_file",
+        "run_tests",
+        "final"
+      ],
+      "completion_tokens": 565,
+      "elapsed_seconds": 473.769
+    },
+    {
+      "group": "teacher:seed43:uppercase:case0001",
+      "status": "accepted",
+      "steps": 5,
+      "action_types": [
+        "read_file",
+        "write_file",
+        "read_file",
+        "run_tests",
+        "final"
+      ],
+      "completion_tokens": 421,
+      "elapsed_seconds": 348.535
+    }
+  ]
+}

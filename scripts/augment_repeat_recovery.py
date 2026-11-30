@@ -16,16 +16,36 @@ HISTORY_ROLES = (
 )
 
 
-def parse_prompt_history(prompt: str) -> tuple[str, list[dict[str, str]]] | None:
+def parse_prompt_history(
+    prompt: str,
+) -> tuple[str, list[dict[str, str]], dict[str, str] | None, str] | None:
     header, history_marker, history_and_end = prompt.partition("\nHISTORY:")
     if not history_marker:
         return None
     history_text, next_marker, _ = history_and_end.partition("\nNEXT:")
     if not next_marker:
         return None
-    _, task_marker, task = header.partition("\nTASK:")
+    header_body, task_marker, task = header.partition("\nTASK:")
     if not task_marker:
         return None
+
+    state: dict[str, str] | None = None
+    state_header, state_marker, state_text = header_body.partition("\nSTATE:")
+    if state_marker:
+        try:
+            parsed_state = json.loads(state_text)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(parsed_state, dict) or not all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in parsed_state.items()
+        ):
+            return None
+        state = parsed_state
+        header_body = state_header
+
+    _, format_marker, format_text = header_body.partition("\nFORMAT:")
+    action_format = "lines_v1" if format_marker and "WRITE_SCRIPT" in format_text else "json"
 
     history: list[dict[str, str]] = []
     if history_text != "none":
@@ -39,7 +59,7 @@ def parse_prompt_history(prompt: str) -> tuple[str, list[dict[str, str]]] | None
                     break
             else:
                 return None
-    return task, history
+    return task, history, state, action_format
 
 
 def repeat_recovery_row(
@@ -52,7 +72,7 @@ def repeat_recovery_row(
     parsed = parse_prompt_history(prompt)
     if parsed is None:
         return None
-    task, history = parsed
+    task, history, state, action_format = parsed
     if not history:
         return None
 
@@ -81,7 +101,13 @@ def repeat_recovery_row(
             "content": compact_json({"error": "repeated_action"}),
         },
     ]
-    repeated_prompt = format_agent_prompt(task, repeated_history, max_bytes)
+    repeated_prompt = format_agent_prompt(
+        task,
+        repeated_history,
+        max_bytes,
+        action_format=action_format,
+        state=state,
+    )
     if len(repeated_prompt.encode("utf-8")) > max_bytes:
         raise ValueError("Could not fit repeat-recovery prompt in the byte limit")
 

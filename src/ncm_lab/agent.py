@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -13,11 +14,34 @@ from ncm_lab.agent_tools import (
     execute_tool,
     format_agent_prompt,
     parse_action,
+    serialize_action,
 )
+from ncm_lab.ar_baseline import AutoregressiveByteGenerator
 from ncm_lab.checkpoint import load_tokenizer
-from ncm_lab.data import decode_bytes, encode_prefix
+from ncm_lab.data import bytes_from_ids, decode_bytes, encode_prefix
 from ncm_lab.model import NCMGenerator
 from ncm_lab.train import choose_device
+from ncm_lab.workspace import Workspace
+
+
+def current_script_text(environment: dict[str, Any]) -> str | None:
+    workspace = environment.get("workspace")
+    if isinstance(workspace, Workspace):
+        source = workspace.read_bytes("main.py")
+        if not isinstance(source, bytes):
+            return None
+    else:
+        script_path = environment["workdir"] / "main.py"
+        if not script_path.is_file():
+            return None
+        try:
+            source = script_path.read_bytes()
+        except OSError:
+            return None
+    try:
+        return source.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,6 +50,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--tokenizer", default="artifacts/agent/tokenizer.pt")
     parser.add_argument("--generator", default="artifacts/agent/generator.pt")
+    parser.add_argument(
+        "--backend",
+        choices=("ncm", "ar"),
+        default="ncm",
+        help="Use the selected NCM checkpoint or a byte autoregressive checkpoint.",
+    )
     parser.add_argument("--task", required=True)
     parser.add_argument("--stdin", default="", help="sample input used by run_script()")
     parser.add_argument(
@@ -35,6 +65,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--initial-script", default="", help="existing main.py source to debug")
     parser.add_argument("--device", default="auto")
+    parser.add_argument(
+        "--workspace",
+        default="",
+        help="Use this existing directory as the agent's bounded workspace.",
+    )
+    parser.add_argument(
+        "--workspace-tools",
+        action="store_true",
+        help="Enable experimental list/read/write/diff/test tools for the workspace.",
+    )
+    parser.add_argument(
+        "--test-command",
+        default="",
+        metavar="JSON_ARGV",
+        help="Host-configured JSON argv for run_tests; never selected by the model.",
+    )
+    parser.add_argument(
+        "--action-format", choices=("json", "lines_v1"), default="json"
+    )
+    parser.add_argument(
+        "--state-format", choices=("legacy", "state_v1"), default="legacy"
+    )
     parser.add_argument("--max-steps", type=int, default=8)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--top-k", type=int, default=16)
@@ -52,47 +104,107 @@ def run_agent(
     expected_stdout = getattr(args, "expected_stdout", None)
     if expected_stdout is not None and len(expected_stdout.encode("utf-8")) > 80:
         raise SystemExit("--expected-stdout is limited to 80 UTF-8 bytes")
+    action_format = getattr(args, "action_format", "json")
+    state_format = getattr(args, "state_format", "legacy")
+    workspace_tools = getattr(args, "workspace_tools", False)
+    test_command_value = getattr(args, "test_command", "")
+    if isinstance(test_command_value, str):
+        try:
+            test_command = json.loads(test_command_value) if test_command_value else []
+        except json.JSONDecodeError as error:
+            raise SystemExit("--test-command must be a JSON argv array") from error
+    else:
+        test_command = test_command_value
+    if not isinstance(test_command, list) or not all(
+        isinstance(argument, str) for argument in test_command
+    ):
+        raise SystemExit("--test-command must be a JSON argv array of strings")
+    if workspace_tools and action_format != "json":
+        raise SystemExit("workspace tools require --action-format json")
+    if workspace_tools and state_format != "legacy":
+        raise SystemExit("workspace tools currently require --state-format legacy")
+    if workspace_tools and not test_command:
+        raise SystemExit("--workspace-tools requires a host --test-command")
+    if not workspace_tools and test_command:
+        raise SystemExit("--test-command requires --workspace-tools")
+    workspace_argument = getattr(args, "workspace", "")
+    backend = getattr(args, "backend", "ncm")
+    if backend not in {"ncm", "ar"}:
+        raise SystemExit("--backend must be ncm or ar")
+    workspace_path = None
+    if workspace_argument:
+        workspace_path = Path(workspace_argument).expanduser().resolve(strict=True)
+        if not workspace_path.is_dir():
+            raise SystemExit("--workspace must name an existing directory")
     device = choose_device(args.device)
     if device.type == "vulkan":
         import torchvulkan
 
         print(f"vulkan_device={torchvulkan.get_device_name()}")
-    tokenizer, _ = load_tokenizer(args.tokenizer, device)
     payload = torch.load(args.generator, map_location=device, weights_only=True)
-    generator = NCMGenerator(tokenizer, **payload["generator_config"])
+    if backend == "ncm":
+        tokenizer, _ = load_tokenizer(args.tokenizer, device)
+        generator = NCMGenerator(tokenizer, **payload["generator_config"])
+    else:
+        tokenizer = None
+        generator = AutoregressiveByteGenerator(**payload["config"])
     generator.load_state_dict(payload["model"])
     generator.to(device)
-    tokenizer.eval()
+    if tokenizer is not None:
+        tokenizer.eval()
     generator.eval()
 
     history: list[dict[str, str]] = []
     last_run_succeeded = False
     last_run_result: dict[str, Any] | None = None
+    last_check_kind: str | None = None
     last_decision_key: str | None = None
     consecutive_repeats = 0
     stopped_reason = "decision_budget_exhausted"
     verification_cases = getattr(args, "verification_cases", [])
-    with tempfile.TemporaryDirectory(prefix="ncm-agent-") as directory:
+    agent_state = {
+        "script": "present" if args.initial_script else "absent",
+        "last_run": "not_run",
+        "verification": "not_checked",
+        "changed_since_run": "unknown",
+    }
+    with ExitStack() as stack:
+        if workspace_path is not None:
+            workdir = workspace_path
+        else:
+            workdir = Path(
+                stack.enter_context(tempfile.TemporaryDirectory(prefix="ncm-agent-"))
+            )
         environment = {
-            "workdir": Path(directory),
+            "workdir": workdir,
             "stdin": args.stdin,
             "expected_stdout": expected_stdout,
             "verification_cases": verification_cases,
             "verification_cache": {},
+            "workspace_tools": workspace_tools,
+            "test_command": test_command,
         }
+        project_workspace = Workspace(workdir)
         task = args.task
         if args.initial_script:
-            (environment["workdir"] / "main.py").write_text(
-                args.initial_script, encoding="utf-8"
-            )
+            initial_write = project_workspace.write_file("main.py", args.initial_script)
+            if initial_write.get("written") is not True:
+                raise SystemExit("could not safely write --initial-script into workspace")
             task += "\nCURRENT_SCRIPT:" + json.dumps(
                 args.initial_script, ensure_ascii=False
             )
-        task += "\nSAMPLE_STDIN:" + json.dumps(args.stdin, ensure_ascii=False)
+            if workspace_tools:
+                project_workspace = Workspace(workdir)
+        environment["workspace"] = project_workspace
+        if not workspace_tools:
+            task += "\nSAMPLE_STDIN:" + json.dumps(args.stdin, ensure_ascii=False)
         initial_prompt = format_agent_prompt(
             task,
             history,
             max_bytes=generator.prefix_len - 2,
+            action_format=action_format,
+            state=agent_state if state_format == "state_v1" else None,
+            workspace_tools=workspace_tools,
         )
         if f"TASK:{task}\nHISTORY:none\nNEXT:" not in initial_prompt:
             raise SystemExit("task context exceeds the model prompt window; shorten it")
@@ -101,28 +213,50 @@ def run_agent(
                 task,
                 history,
                 max_bytes=generator.prefix_len - 2,
+                action_format=action_format,
+                state=agent_state if state_format == "state_v1" else None,
+                workspace_tools=workspace_tools,
             )
             prefix = encode_prefix(prompt, generator.prefix_len).unsqueeze(0).to(device)
             with torch.no_grad():
-                latents = generator.generate_latents(
-                    prefix,
-                    temperature=args.temperature,
-                    top_k=args.top_k,
-                )
-                token_ids = (
-                    tokenizer.decode_latents(latents).argmax(dim=-1)[0].cpu().tolist()
-                )
+                if backend == "ar":
+                    generated, model_evaluations = generator.generate(
+                        prefix,
+                        max_new_tokens=generator.seq_len,
+                        temperature=args.temperature,
+                        top_k=args.top_k,
+                    )
+                    token_ids = generated[0].cpu().tolist()
+                else:
+                    codes = generator.generate_codes(
+                        prefix,
+                        temperature=args.temperature,
+                        top_k=args.top_k,
+                    )
+                    token_ids = tokenizer.decode_codes(codes)[0].cpu().tolist()
+                    model_evaluations = len(tokenizer.levels)
 
-            raw = decode_bytes(token_ids)
             action: dict[str, Any] | None = None
             parse_error: ValueError | None = None
+            strict_utf8 = tokenizer is not None and tokenizer.lossless_final_level
             try:
-                action = parse_action(raw)
-            except ValueError as error:
-                parse_error = error
+                raw = decode_bytes(
+                    token_ids,
+                    errors="strict" if strict_utf8 else "replace",
+                )
+            except (UnicodeDecodeError, ValueError):
+                raw_bytes = bytes_from_ids(token_ids)
+                raw = f"<invalid_utf8:{raw_bytes.hex()}>"
+                parse_error = ValueError("generated bytes are not valid UTF-8")
+            if parse_error is None:
+                try:
+                    action = parse_action(raw, action_format, workspace_tools)
+                except ValueError as error:
+                    parse_error = error
 
             parser_recovered = (
-                action is not None and raw.strip() != compact_json(action)
+                action is not None
+                and raw.strip() != serialize_action(action, action_format)
             )
             decision_key = (
                 f"action:{compact_json(action)}"
@@ -145,6 +279,7 @@ def run_agent(
                     "parser_invalid": parse_error is not None,
                     "parser_recovered": parser_recovered,
                     "repeat_count": consecutive_repeats,
+                    "model_evaluations": model_evaluations,
                 }
                 if stopped:
                     repeat_event["stopped"] = True
@@ -188,6 +323,7 @@ def run_agent(
                             "type": "invalid_action",
                             "raw": raw,
                             "error": str(error),
+                            "model_evaluations": model_evaluations,
                         }
                     )
                 history.append({"role": "assistant", "content": raw[:48]})
@@ -209,10 +345,14 @@ def run_agent(
                         "raw": raw,
                         "action": action,
                         "parser_recovered": parser_recovered,
+                        "model_evaluations": model_evaluations,
                     }
                 )
             if "final" in action:
-                if not last_run_succeeded:
+                verification_passed = last_run_succeeded and (
+                    not workspace_tools or last_check_kind == "tests"
+                )
+                if not verification_passed:
                     sample_mismatch = (
                         expected_stdout is not None
                         and last_run_result is not None
@@ -226,11 +366,22 @@ def run_agent(
                     )
                     hidden_mismatch = verification.get("passed") is False
                     reason = "no_successful_current_script_run"
+                    if workspace_tools:
+                        reason = (
+                            "tests_not_run"
+                            if last_check_kind != "tests"
+                            else "test_command_failed"
+                        )
                     if sample_mismatch:
                         reason = "expected_output_mismatch"
                     elif hidden_mismatch:
                         reason = "hidden_test_mismatch"
-                    print("final rejected: current script has not passed available checks")
+                    rejection_message = (
+                        "final rejected: workspace tests have not passed"
+                        if workspace_tools
+                        else "final rejected: current script has not passed available checks"
+                    )
+                    print(rejection_message)
                     if trace is not None:
                         trace.append(
                             {
@@ -266,26 +417,38 @@ def run_agent(
                     "result": result,
                 }
                 if action["tool"] == "run_script":
-                    script_path = environment["workdir"] / "main.py"
-                    observation["script"] = (
-                        script_path.read_text(encoding="utf-8")
-                        if script_path.is_file()
-                        else None
-                    )
+                    observation["script"] = current_script_text(environment)
                 trace.append(observation)
             runtime_observation: dict[str, str] | None = None
-            if action["tool"] == "write_script":
+            if action["tool"] in {"write_script", "write_file"}:
                 last_run_succeeded = False
                 last_run_result = None
+                last_check_kind = None
+                if action["tool"] == "write_script" and result.get("written") is True:
+                    agent_state["script"] = "present"
+                    agent_state["verification"] = "stale"
+                    agent_state["changed_since_run"] = "yes"
             elif action["tool"] == "run_script":
                 last_run_result = result
                 last_run_succeeded = result.get("exit_code") == 0
+                last_check_kind = "script" if last_run_succeeded else None
+                script_exists = current_script_text(environment) is not None
+                agent_state["script"] = "present" if script_exists else "absent"
+                agent_state["changed_since_run"] = "no" if script_exists else "unknown"
+                if result.get("exit_code") != 0:
+                    agent_state["last_run"] = "runtime_error" if script_exists else "tool_error"
+                    agent_state["verification"] = "failed"
+                else:
+                    agent_state["last_run"] = "exit_ok"
+                    agent_state["verification"] = "not_checked"
                 if (
                     last_run_succeeded
                     and expected_stdout is not None
                     and result.get("stdout") != expected_stdout
                 ):
                     last_run_succeeded = False
+                    agent_state["last_run"] = "expected_output_mismatch"
+                    agent_state["verification"] = "failed"
                     runtime_observation = {"error": "expected_output_mismatch"}
                     print(f"step {index + 1} verification: expected output mismatch")
                     if trace is not None:
@@ -301,6 +464,8 @@ def run_agent(
                     and result.get("verification", {}).get("passed") is False
                 ):
                     last_run_succeeded = False
+                    agent_state["last_run"] = "hidden_test_mismatch"
+                    agent_state["verification"] = "failed"
                     runtime_observation = {"error": "hidden_test_mismatch"}
                     print(f"step {index + 1} verification: hidden test mismatch")
                     if trace is not None:
@@ -312,18 +477,23 @@ def run_agent(
                                 "case_count": result["verification"].get("case_count"),
                             }
                         )
+                elif last_run_succeeded and (
+                    expected_stdout is not None
+                    or result.get("verification", {}).get("passed") is True
+                ):
+                    agent_state["last_run"] = "passed"
+                    agent_state["verification"] = "passed"
                 if not last_run_succeeded:
-                    script_path = environment["workdir"] / "main.py"
-                    current_script = (
-                        script_path.read_text(encoding="utf-8")
-                        if script_path.is_file()
-                        else ""
-                    )
+                    current_script = current_script_text(environment) or ""
                     task = (
                         f"{args.task}\nCURRENT_SCRIPT:"
                         f"{json.dumps(current_script, ensure_ascii=False)}\n"
                         f"SAMPLE_STDIN:{json.dumps(args.stdin, ensure_ascii=False)}"
                     )
+            elif action["tool"] == "run_tests":
+                last_run_result = result
+                last_run_succeeded = result.get("exit_code") == 0
+                last_check_kind = "tests" if last_run_succeeded else None
             history.append({"role": "assistant", "content": compact_json(action)})
             history.append(
                 {

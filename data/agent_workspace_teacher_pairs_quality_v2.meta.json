@@ -1,0 +1,103 @@
+{
+  "quality_set": "teacher_pairs_quality_v2",
+  "policy": "Include accepted episodes with a general fix, tests after the final write, and a passing independent suite. Keep guard-blocked attempts only as prompt context when the target completion recovers with the required valid action.",
+  "accepted_episodes": 8,
+  "rows": 40,
+  "rows_by_family": {
+    "add": 5,
+    "is_even": 10,
+    "reverse": 4,
+    "uppercase": 21
+  },
+  "groups": [
+    "teacher:is_even:case0003",
+    "teacher:seed43:uppercase:case0001",
+    "teacher:seed47:uppercase:case0002",
+    "teacher:seed48:uppercase:case0002",
+    "teacher:seed50:add:case0000",
+    "teacher:seed50:reverse:case0001",
+    "teacher:seed50:uppercase:case0002",
+    "teacher:seed50:is_even:case0003"
+  ],
+  "excluded_groups": {
+    "teacher:reverse:case0001": "Repeated an app.py write before running tests.",
+    "teacher:seed43:add:case0000": "Added a branch for the sampled (-2, -11) case after a generic fix; rejected as case-specific overfitting."
+  },
+  "sources": {
+    "data/agent_workspace_teacher_pairs_quality_v1.jsonl": "0638ef2c4bb62230ec86db2195de70fba22b00f4a21c3ca31f4b27ffeedd814d",
+    "data/agent_workspace_teacher_pairs_v9.jsonl": "e01a06a8bdfff984a6ee4d7003dac99e3c6d2c01c39ec362ffe534cbff90831d",
+    "data/agent_workspace_teacher_pairs_v9.meta.json": "161e81cabeefe1a7ae79f9cd118affc59c8f28cc3443f50af7c9ee17f65ce6a3"
+  },
+  "v9_review": [
+    {
+      "group": "teacher:seed50:add:case0000",
+      "status": "accepted",
+      "rows": 5,
+      "actions": [
+        "read_file",
+        "write_file",
+        "read_file",
+        "run_tests",
+        "final"
+      ],
+      "blocked_actions_recovered": [
+        "read_file"
+      ],
+      "pass_observed": true,
+      "review": "General implementation; final action follows a zero-exit test observation. Any blocked action is represented as guard context and followed by the required valid action."
+    },
+    {
+      "group": "teacher:seed50:reverse:case0001",
+      "status": "accepted",
+      "rows": 4,
+      "actions": [
+        "read_file",
+        "write_file",
+        "run_tests",
+        "final"
+      ],
+      "blocked_actions_recovered": [
+        "final"
+      ],
+      "pass_observed": true,
+      "review": "General implementation; final action follows a zero-exit test observation. Any blocked action is represented as guard context and followed by the required valid action."
+    },
+    {
+      "group": "teacher:seed50:uppercase:case0002",
+      "status": "accepted",
+      "rows": 5,
+      "actions": [
+        "read_file",
+        "write_file",
+        "read_file",
+        "run_tests",
+        "final"
+      ],
+      "blocked_actions_recovered": [],
+      "pass_observed": true,
+      "review": "General implementation; final action follows a zero-exit test observation. Any blocked action is represented as guard context and followed by the required valid action."
+    },
+    {
+      "group": "teacher:seed50:is_even:case0003",
+      "status": "accepted",
+      "rows": 4,
+      "actions": [
+        "read_file",
+        "write_file",
+        "run_tests",
+        "final"
+      ],
+      "blocked_actions_recovered": [
+        "write_file"
+      ],
+      "pass_observed": true,
+      "review": "General implementation; final action follows a zero-exit test observation. Any blocked action is represented as guard context and followed by the required valid action."
+    }
+  ],
+  "v9_prompt_overlap_audit": {
+    "overlap_with_agent_workspace_pairs_v8": 0,
+    "overlap_with_quality_v1": 0,
+    "v9_unique_prompts": 18
+  },
+  "output_sha256": "2d3df2467aa4616204d086e066b9e69565e8bb451f43ed3edf0bac0f447b89d3"
+}

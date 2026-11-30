@@ -27,7 +27,7 @@ def malformed_code_retry_row(
     parsed = parse_prompt_history(prompt)
     if parsed is None:
         raise ValueError("Could not parse an input prompt")
-    task, history = parsed
+    task, history, state, action_format = parsed
     if history and history[-1] == {
         "role": "tool:runtime",
         "content": compact_json({"error": "invalid_action"}),
@@ -52,7 +52,13 @@ def malformed_code_retry_row(
             "content": compact_json({"error": "invalid_action"}),
         },
     ]
-    retry_prompt = format_agent_prompt(task, retry_history, max_bytes)
+    retry_prompt = format_agent_prompt(
+        task,
+        retry_history,
+        max_bytes,
+        action_format=action_format,
+        state=state,
+    )
     if len(retry_prompt.encode("utf-8")) > max_bytes:
         raise ValueError("Could not fit malformed-action prompt in the byte limit")
 

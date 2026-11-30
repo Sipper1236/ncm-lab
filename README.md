@@ -51,25 +51,25 @@ uv run python scripts/prepare_agent_pairs.py \
 
 The corpus covers nine short script tasks: count non-empty lines, sum or sort
 numbers, count words, reverse lines, compute a mean, sum a CSV column, find a
-maximum in JSON, and deduplicate numbers. Each family has eight prompt
-templates and 64 sample inputs. Three quarters of the 2,304 episodes ask for a
-new script. The rest provide a faulty existing script; the agent runs it, uses
-its error or wrong output to choose a fix, and runs the corrected script. Faults
-include runtime errors, syntax errors, and wrong-but-running output. Wrong
-output traces include a hidden pass/fail observation like the one produced by
-the optional output checker. Count-lines inputs include one to six nonblank
-lines, with blank lines retained so the wrong-output repair remains observable.
-The short canonical solution is
-`import sys;print(sum(1 for x in sys.stdin if x.strip()))`. Each next-action
-target also has a compact invalid-action recovery example, giving 14,976
-prompt/action rows. The corpus builder executes examples in the same tool
-implementation used at inference. All episodes are synthetic and generated
-locally; no downloaded agent-trace dataset is used.
+maximum in JSON, and deduplicate numbers. Each family has multiple prompt
+templates and 64 sample inputs by default. Three quarters of the 2,304 episodes
+ask for a new script. The rest provide a faulty existing script; the agent runs
+it, uses its error or wrong output to choose a fix, and runs the corrected
+script. Faults include runtime errors, syntax errors, and wrong-but-running
+output. Wrong-output traces include a pass/fail observation like the optional
+output checker. Count-lines inputs vary from zero to seven nonblank lines and
+include spaces and tabs. CSV inputs vary headers, quoted labels, and positive
+or negative values. Each input group gets a repair example. The corpus builder
+also creates a compact invalid-action recovery example for each next-action
+target, giving 14,976 prompt/action rows. `--focus-families`,
+`--focus-episodes-per-task`, and `--focus-cases-per-task` support separate
+coverage experiments. All episodes are synthetic and generated locally; no
+downloaded agent-trace dataset is used.
 
 `data/agent_pairs.jsonl` is the original corpus used to train the checked-in
 seed-43 generator. The generator now writes the varied-line corpus to
-`data/agent_pairs_varied_lines_v2.jsonl`; that later candidate remains an
-experiment. The checkpoint is independent of Stanford's checkpoints.
+`data/agent_pairs_varied_lines_v2.jsonl`; later coverage candidates remain
+experiments. The checkpoint is independent of Stanford's checkpoints.
 
 To make a separate corpus with recovery examples for duplicate actions, run:
 
@@ -98,22 +98,46 @@ runtime returns `invalid_action`.
 
 Each JSONL record trains one next action. The trainer keeps all episodes using
 the same sample stdin in one split, so validation examples use inputs absent
-from training. Actions use a small JSON protocol and only these tools:
+from training. The selected checkpoint uses a small JSON action protocol. The
+CLI also has an experimental `--action-format lines_v1` option; its matched
+candidate produced no valid actions on the fixed evaluations, so JSON remains
+the default. See [NEXT_STEPS.md](NEXT_STEPS.md) for results. The selected
+checkpoint's default mode has only these tools:
 
 - `write_script(code)` writes one fixed file, `main.py`.
 - `run_script()` runs it on the task's `SAMPLE_STDIN` and returns exit status,
   stdout, and stderr.
-- A final action ends the loop.
+- A final action ends the loop after the current script has passed available
+  checks.
 
-The runner needs Bubblewrap (`bwrap`) and Linux user namespaces. It runs Python
-with network disabled, system files read-only, only a temporary script
+The default runner needs Bubblewrap (`bwrap`) and Linux user namespaces. It runs
+Python with network disabled, system files read-only, only a temporary script
 directory writable, a short timeout, and memory/file limits. The script
 interface has no shell, arbitrary path, or package installation tool.
+
+An opt-in `--workspace-tools` mode adds `list_files`, `read_file`, `write_file`,
+`inspect_diff`, and `run_tests`. File operations stay under `--workspace`, use
+an extension allowlist, reject traversal and symlinks, and cap content and
+output sizes. `run_tests()` takes no model-supplied command; it runs the argv
+provided as a JSON array through `--test-command` inside Bubblewrap with
+networking disabled.
+In this mode, the agent can finish only after the configured tests pass. This
+mode is experimental and has not been trained into the selected checkpoint;
+the two matched seeds scored 0/16 held-out projects, with 20.7% aggregate
+raw-valid actions. They ran no tests and failed the word-count CLI regression,
+so this mode remains opt-in. See the [workspace-v4 report](artifacts/eval/workspace-v4-mixed256-training.json)
+and [held-out traces](artifacts/eval/workspace-v4-mixed256-rollouts.jsonl).
+
+`ncm-agent --backend ar --generator CHECKPOINT` selects an experimental
+byte-autoregressive checkpoint. Two matched seeds scored 4/56 on the fixed
+suite with 99.6% raw-valid actions, compared with 10/28 for the selected NCM
+model; it is not the default. See the [baseline report](artifacts/eval/ar-byte-v1-mixed-training.json)
+and [NEXT_STEPS.md](NEXT_STEPS.md).
 
 ## Evaluate end-to-end behavior
 
 Run the fixed rollout evaluator, including in-training prompts, paraphrases,
-the `counts words` regression, and one repair episode per task family:
+the count-words regression, and one repair episode per task family:
 
 ```sh
 TORCHVULKAN_STRICT=1 uv run --extra vulkan python scripts/evaluate_agent.py \
@@ -293,6 +317,12 @@ successfully.
   fine, then reconstructs text from the cumulative latent representation.
 - The generator predicts all codes within one level in parallel and moves
   through levels sequentially.
+- Workspace candidates can be trained with `--lossless-final-level`. In that
+  mode, the final full-resolution codes are byte token IDs and inference
+  decodes those IDs directly, avoiding edits by the learned latent decoder.
+  This guarantees lossless decoding of predicted IDs; it does not guarantee
+  that the model predicts the correct action. Existing checkpoints keep their
+  original decoder behavior unless the tokenizer config enables this mode.
 - Each agent turn generates one JSON action. The runtime executes only the
   named local tool, appends its observation, and asks the model for its next
   action. It retries invalid actions with runtime feedback, accepts obvious
@@ -302,6 +332,14 @@ successfully.
   signal to the model. Repeated identical actions are blocked after the first
   retry; a third consecutive identical output stops the turn. The evaluator
   reports repeated outputs separately from invalid actions and parser recovery.
+
+## Focused regression tests
+
+Run the lossless-output and teacher-collection guard tests with:
+
+```sh
+uv run python -m unittest discover -s tests -p 'test_*.py'
+```
 
 The earlier instruction-to-code experiment used
 [`flytech/python-codes-25k`](https://huggingface.co/datasets/flytech/python-codes-25k),
@@ -314,3 +352,18 @@ traces used above. Its attribution is recorded in `data/SOURCES.md`.
 - [Stanford NCM page](https://scalingintelligence.stanford.edu/pubs/ncm/)
 - [NCM paper](https://arxiv.org/html/2610.14162v1)
 - [Official reference implementation](https://github.com/HazyResearch/ncm)
+
+## Optional phone-teacher experiments
+
+The phone-teacher scripts use environment variables instead of embedding a
+private Tailscale address or local SSH-key path. Set NCM_PHONE_TEACHER_URL
+to the teacher's reachable HTTP endpoint. The multi-stage model switch also
+uses NCM_PHONE_HOST, NCM_PHONE_BIND_HOST, NCM_PHONE_SSH_USER,
+NCM_PHONE_SSH_PORT, and NCM_PHONE_SSH_KEY. SSH uses normal host-key
+verification; add the phone host key to your known-hosts file before running
+model-switch commands. The defaults use localhost and the standard
+~/.ssh/id_ed25519 key.
+
+The unattended MacBook trainer accepts NCM_REMOTE_PROJECT to override its
+remote project directory. Do not commit local endpoint addresses or private
+keys.

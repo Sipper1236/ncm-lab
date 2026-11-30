@@ -75,7 +75,9 @@ def parse_levels(value: str) -> list[int]:
 
 
 def save_tokenizer(
-    path: Path, model: TextVQTokenizer, config: dict[str, int | list[int]]
+    path: Path,
+    model: TextVQTokenizer,
+    config: dict[str, int | list[int] | bool],
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"model": model.state_dict(), "config": config}, path)
@@ -155,6 +157,7 @@ def train_tokenizer(args: argparse.Namespace, device: torch.device) -> None:
         "vocab_size": VOCAB_SIZE,
         "decoder_layers": args.tokenizer_layers,
         "heads": args.heads,
+        "lossless_final_level": args.lossless_final_level,
     }
     tokenizer = TextVQTokenizer(**config).to(device)
     optimizer = torch.optim.AdamW(
@@ -312,6 +315,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--latent-dim", type=int, default=32)
     parser.add_argument("--codebook-size", type=int, default=64)
     parser.add_argument("--tokenizer-layers", type=int, default=1)
+    parser.add_argument(
+        "--lossless-final-level",
+        action="store_true",
+        help="Use direct byte IDs at the final full-resolution tokenizer level.",
+    )
     parser.add_argument("--generator-width", type=int, default=64)
     parser.add_argument("--generator-layers", type=int, default=1)
     parser.add_argument("--heads", type=int, default=4)
@@ -344,6 +352,8 @@ def main() -> None:
         raise SystemExit("--eval-pairs must be positive")
     if not 0.0 <= args.corruption <= 1.0:
         raise SystemExit("--corruption must be between 0 and 1")
+    if args.stage == "generator" and args.lossless_final_level:
+        raise SystemExit("--lossless-final-level applies only to tokenizer training")
     torch.manual_seed(args.seed)
     random.seed(args.seed)
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))

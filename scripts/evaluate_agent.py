@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import random
+import resource
 import re
 import time
 from pathlib import Path
@@ -37,10 +38,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--tokenizer", default="artifacts/agent/tokenizer.pt")
     parser.add_argument("--generator", default="artifacts/agent/generator.pt")
+    parser.add_argument(
+        "--backend",
+        choices=("ncm", "ar"),
+        default="ncm",
+        help="Select the NCM or byte autoregressive checkpoint format.",
+    )
     parser.add_argument("--data", default="data/agent_pairs.jsonl")
     parser.add_argument("--manifest", default="data/agent_eval_manifest.jsonl")
     parser.add_argument("--output", default="artifacts/eval/rollouts.jsonl")
     parser.add_argument("--device", default="auto")
+    parser.add_argument(
+        "--action-format", choices=("json", "lines_v1"), default="json"
+    )
+    parser.add_argument(
+        "--state-format", choices=("legacy", "state_v1"), default="legacy"
+    )
     parser.add_argument("--max-steps", type=int, default=8)
     parser.add_argument("--cases-per-family", type=int, default=1)
     parser.add_argument(
@@ -312,6 +325,9 @@ def evaluate_episode(
         verification_cases=verification_cases or [],
         initial_script=initial_script,
         device=args.device,
+        backend=getattr(args, "backend", "ncm"),
+        action_format=getattr(args, "action_format", "json"),
+        state_format=getattr(args, "state_format", "legacy"),
         max_steps=args.max_steps,
         temperature=0.0,
         top_k=16,
@@ -372,6 +388,10 @@ def evaluate_episode(
     verification_failures = sum(
         event.get("type") == "verification_failure" for event in trace
     )
+    model_evaluations = sum(
+        event.get("model_evaluations", 0)
+        for event in [*actions, *invalid_actions, *repeated_actions]
+    )
     return {
         "family": family,
         "variant": variant,
@@ -392,6 +412,7 @@ def evaluate_episode(
         and final_accepted
         and (not hidden_case_count or hidden_test_passed is True),
         "decision_count": len(actions) + len(invalid_actions) + len(repeated_actions),
+        "model_evaluations": model_evaluations,
         "tool_call_count": sum("tool" in event.get("action", {}) for event in actions),
         "invalid_action_count": invalid_action_count,
         "parser_recovery_count": len(parser_recoveries),
@@ -444,6 +465,9 @@ def main() -> None:
         "type": "run_metadata",
         "seed": args.seed,
         "device": args.device,
+        "action_format": args.action_format,
+        "state_format": args.state_format,
+        "backend": args.backend,
         "selected_device": next(
             (
                 line.split("=", 1)[1]
@@ -453,13 +477,16 @@ def main() -> None:
             ),
             None,
         ),
-        "tokenizer_sha256": file_sha256(Path(args.tokenizer)),
+        "tokenizer_sha256": (
+            file_sha256(Path(args.tokenizer)) if args.backend == "ncm" else None
+        ),
         "generator_sha256": file_sha256(Path(args.generator)),
         "data_path": str(Path(args.data)),
         "data_sha256": file_sha256(Path(args.data)) if Path(args.data).is_file() else None,
         "manifest_path": str(manifest_path),
         "manifest_sha256": file_sha256(manifest_path),
         "episodes": len(episodes),
+        "peak_host_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
     }
     with output_path.open("w", encoding="utf-8") as stream:
         stream.write(json.dumps(metadata, ensure_ascii=False) + "\n")
@@ -467,6 +494,7 @@ def main() -> None:
             stream.write(json.dumps(episode, ensure_ascii=False) + "\n")
 
     model_outputs = sum(item["decision_count"] for item in episodes)
+    model_evaluations = sum(item["model_evaluations"] for item in episodes)
     invalid_actions = sum(item["invalid_action_count"] for item in episodes)
     parser_recoveries = sum(item["parser_recovery_count"] for item in episodes)
     repeated_action_count = sum(item["repeated_action_count"] for item in episodes)
@@ -483,6 +511,7 @@ def main() -> None:
         row["repairs"] += int(episode["repair"] and episode["task_success"])
     summary = {
         "episodes": len(episodes),
+        "peak_host_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         "exact_output_successes": sum(item["exact_output"] for item in episodes),
         "task_successes": sum(item["task_success"] for item in episodes),
         "finals_accepted": sum(item["final_accepted"] for item in episodes),
@@ -516,6 +545,10 @@ def main() -> None:
             item["hidden_test_cases_checked"] for item in episodes
         ),
         "model_outputs": model_outputs,
+        "model_evaluations": model_evaluations,
+        "mean_model_evaluations_per_output": round(
+            model_evaluations / max(1, model_outputs), 3
+        ),
         "raw_valid_action_rate": round(
             max(0, model_outputs - invalid_actions - parser_recoveries)
             / max(1, model_outputs),

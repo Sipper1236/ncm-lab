@@ -1,0 +1,93 @@
+{
+  "teacher_model": "qwen-teacher",
+  "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+  "seed": 49,
+  "groups_per_family": 1,
+  "families": [
+    "add",
+    "reverse",
+    "uppercase",
+    "is_even"
+  ],
+  "max_steps": 8,
+  "prefix_bytes": 510,
+  "seq_len": 256,
+  "temperature": 0.1,
+  "json_mode": true,
+  "accepted_episodes": 1,
+  "rejected_episodes": 3,
+  "rows": 5,
+  "unique_prompts": 5,
+  "episodes": [
+    {
+      "group": "teacher:seed49:add:case0000",
+      "status": "rejected",
+      "reason": "write_guard_recovery_limit",
+      "steps": 6,
+      "action_types": [
+        "read_file",
+        "write_file",
+        "read_file"
+      ],
+      "blocked_action_types": [
+        "list_files",
+        "read_file"
+      ],
+      "invalid_actions": 1,
+      "completion_tokens": 408,
+      "elapsed_seconds": 334.543
+    },
+    {
+      "group": "teacher:seed49:reverse:case0001",
+      "status": "rejected",
+      "reason": "write_guard_recovery_limit",
+      "steps": 6,
+      "action_types": [
+        "read_file",
+        "write_file",
+        "read_file"
+      ],
+      "blocked_action_types": [
+        "write_file",
+        "read_file"
+      ],
+      "invalid_actions": 1,
+      "completion_tokens": 571,
+      "elapsed_seconds": 396.716
+    },
+    {
+      "group": "teacher:seed49:uppercase:case0002",
+      "status": "accepted",
+      "steps": 5,
+      "action_types": [
+        "read_file",
+        "write_file",
+        "read_file",
+        "run_tests",
+        "final"
+      ],
+      "blocked_action_types": [],
+      "invalid_actions": 0,
+      "completion_tokens": 318,
+      "elapsed_seconds": 252.637
+    },
+    {
+      "group": "teacher:seed49:is_even:case0003",
+      "status": "rejected",
+      "reason": "write_guard_recovery_limit",
+      "steps": 6,
+      "action_types": [
+        "read_file",
+        "write_file",
+        "read_file"
+      ],
+      "blocked_action_types": [
+        "write_file",
+        "read_file"
+      ],
+      "invalid_actions": 1,
+      "completion_tokens": 490,
+      "elapsed_seconds": 379.891
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "dataset": "agent_workspace_teacher_mix_v9",
+  "sources": {
+    "data/agent_workspace_pairs_v8.jsonl": "1af2cb381cb68124fa6b8e7894acdc5a7033d49e24c25f978722b78cca3fcd9e",
+    "data/agent_workspace_teacher_pairs_quality_v2.jsonl": "2d3df2467aa4616204d086e066b9e69565e8bb451f43ed3edf0bac0f447b89d3",
+    "data/agent_workspace_teacher_pairs_quality_v2.meta.json": "8ea874c2938826d2644544c020eb5d6e53f6bcb8cc17e82fe383c762c9b97605"
+  },
+  "rows": 14376,
+  "groups": 1032,
+  "unique_prompts": 13398,
+  "conflicting_prompt_labels": 0,
+  "split_audit": {
+    "seed": 42,
+    "validation_fraction": 0.1,
+    "training_groups": 929,
+    "validation_groups": 103,
+    "exact_prompt_overlap": 0
+  },
+  "teacher_quality_rows": 40,
+  "teacher_episodes": 8,
+  "sha256": "2e4f8bf576311ad5a0d926784fc7177d7995726e64dc36eb006d2930c919f6ae"
+}

@@ -5,7 +5,7 @@ import argparse
 import torch
 
 from ncm_lab.checkpoint import load_tokenizer
-from ncm_lab.data import decode_bytes, encode_prefix
+from ncm_lab.data import bytes_from_ids, decode_bytes, encode_prefix
 from ncm_lab.model import NCMGenerator
 from ncm_lab.train import choose_device
 
@@ -38,15 +38,18 @@ def main() -> None:
     prefix = prefix.repeat(args.num_samples, 1)
 
     with torch.no_grad():
-        latents = generator.generate_latents(
+        codes = generator.generate_codes(
             prefix.to(device),
             temperature=args.temperature,
             top_k=args.top_k,
         )
-        token_ids = tokenizer.decode_latents(latents).argmax(dim=-1).cpu().tolist()
+        token_ids = tokenizer.decode_codes(codes).cpu().tolist()
     for index, ids in enumerate(token_ids, start=1):
         print(f"--- sample {index} ---")
-        print(decode_bytes(ids))
+        try:
+            print(decode_bytes(ids, errors="strict" if tokenizer.lossless_final_level else "replace"))
+        except (UnicodeDecodeError, ValueError):
+            print(f"<invalid UTF-8 bytes: {bytes_from_ids(ids).hex()}>")
         print()
 
 

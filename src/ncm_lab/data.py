@@ -125,11 +125,19 @@ def load_pair_datasets(
     return training, validation
 
 
-def decode_bytes(ids: list[int]) -> str:
+def bytes_from_ids(ids: list[int], *, strict_special_tokens: bool = False) -> bytes:
     payload: list[int] = []
     for token in ids:
         if token == EOS_ID:
             break
         if 0 <= token < 256:
             payload.append(token)
-    return bytes(payload).decode("utf-8", errors="replace")
+        elif strict_special_tokens:
+            raise ValueError(f"unexpected special token {token} before EOS")
+    return bytes(payload)
+
+
+def decode_bytes(ids: list[int], *, errors: str = "replace") -> str:
+    return bytes_from_ids(
+        ids, strict_special_tokens=errors == "strict"
+    ).decode("utf-8", errors=errors)

@@ -47,6 +47,7 @@ class TextVQTokenizer(nn.Module):
         decoder_layers: int = 1,
         heads: int = 4,
         commitment_weight: float = 0.25,
+        lossless_final_level: bool = False,
     ) -> None:
         super().__init__()
         if not levels or levels[-1] != seq_len:
@@ -62,14 +63,18 @@ class TextVQTokenizer(nn.Module):
         self.codebook_size = codebook_size
         self.vocab_size = vocab_size
         self.commitment_weight = commitment_weight
+        self.lossless_final_level = lossless_final_level
 
         self.token_embedding = nn.Embedding(
             vocab_size, latent_dim, padding_idx=PAD_ID
         )
         self.position_embedding = nn.Parameter(torch.empty(1, seq_len, latent_dim))
         nn.init.normal_(self.position_embedding, mean=0.0, std=0.02)
+        codebook_sizes = [codebook_size for _ in levels]
+        if lossless_final_level:
+            codebook_sizes[-1] = vocab_size
         self.codebooks = nn.ModuleList(
-            [nn.Embedding(codebook_size, latent_dim) for _ in levels]
+            [nn.Embedding(size, latent_dim) for size in codebook_sizes]
         )
         for table in self.codebooks:
             nn.init.normal_(table.weight, mean=0.0, std=latent_dim**-0.5)
@@ -127,11 +132,19 @@ class TextVQTokenizer(nn.Module):
         codes: list[torch.Tensor] = []
 
         for level, length in enumerate(self.levels[:cutoff]):
-            residual = z - z_hat.detach()
-            small = resize_sequence(residual, length)
-            valid_small = resize_valid_weights(valid.unsqueeze(-1), length).squeeze(-1)
-            ids, quantized, vq_loss = self._quantize(small, level, valid_small)
-            vq_losses.append(vq_loss)
+            if self.lossless_final_level and level == len(self.levels) - 1:
+                ids = tokens
+                quantized = self.codebooks[level](ids)
+            else:
+                residual = z - z_hat.detach()
+                small = resize_sequence(residual, length)
+                valid_small = resize_valid_weights(
+                    valid.unsqueeze(-1), length
+                ).squeeze(-1)
+                ids, quantized, vq_loss = self._quantize(
+                    small, level, valid_small
+                )
+                vq_losses.append(vq_loss)
             codes.append(ids)
             z_hat = z_hat + resize_sequence(quantized, self.seq_len)
 
@@ -142,7 +155,11 @@ class TextVQTokenizer(nn.Module):
             tokens.reshape(-1),
             ignore_index=PAD_ID,
         )
-        vq_loss = torch.stack(vq_losses).mean()
+        vq_loss = (
+            torch.stack(vq_losses).mean()
+            if vq_losses
+            else reconstruction_loss.new_zeros(())
+        )
         return {
             "loss": reconstruction_loss + vq_loss,
             "reconstruction_loss": reconstruction_loss,
@@ -158,13 +175,37 @@ class TextVQTokenizer(nn.Module):
         codes: list[torch.Tensor] = []
         valid = tokens.ne(PAD_ID).float()
         for level, length in enumerate(self.levels):
-            residual = z - z_hat
-            small = resize_sequence(residual, length)
-            valid_small = resize_valid_weights(valid.unsqueeze(-1), length).squeeze(-1)
-            ids, quantized, _ = self._quantize(small, level, valid_small)
+            if self.lossless_final_level and level == len(self.levels) - 1:
+                ids = tokens
+                quantized = self.codebooks[level](ids)
+            else:
+                residual = z - z_hat
+                small = resize_sequence(residual, length)
+                valid_small = resize_valid_weights(
+                    valid.unsqueeze(-1), length
+                ).squeeze(-1)
+                ids, quantized, _ = self._quantize(small, level, valid_small)
             codes.append(ids)
             z_hat = z_hat + resize_sequence(quantized, self.seq_len)
         return codes
+
+    @torch.no_grad()
+    def decode_codes(self, codes: list[torch.Tensor]) -> torch.Tensor:
+        if len(codes) != len(self.levels):
+            raise ValueError("Code hierarchy does not match tokenizer levels")
+        if self.lossless_final_level:
+            if codes[-1].shape[1] != self.seq_len:
+                raise ValueError("The final byte-code level must have seq_len codes")
+            return codes[-1]
+
+        latents = torch.zeros(
+            codes[0].shape[0], self.seq_len, self.latent_dim,
+            device=codes[0].device,
+        )
+        for level, ids in enumerate(codes):
+            contribution = self.codebooks[level](ids)
+            latents = latents + resize_sequence(contribution, self.seq_len)
+        return self.decode_latents(latents).argmax(dim=-1)
 
     def decode_latents(self, latents: torch.Tensor) -> torch.Tensor:
         hidden = self.decoder(latents)
@@ -352,12 +393,12 @@ class NCMGenerator(nn.Module):
         return self.output_heads[level](hidden[:, self.prefix_len :])
 
     @torch.no_grad()
-    def generate_latents(
+    def generate_codes(
         self,
         prefix_tokens: torch.Tensor,
         temperature: float = 1.0,
         top_k: int = 0,
-    ) -> torch.Tensor:
+    ) -> list[torch.Tensor]:
         if temperature < 0:
             raise ValueError("temperature must be nonnegative")
         if prefix_tokens.shape[1] != self.prefix_len:
@@ -366,6 +407,7 @@ class NCMGenerator(nn.Module):
         device = next(self.parameters()).device
         prefix_tokens = prefix_tokens.to(device)
         z_hat = torch.zeros(batch_size, self.seq_len, self.latent_dim, device=device)
+        codes: list[torch.Tensor] = []
         for level in range(len(self.levels)):
             logits = self.predict_level(z_hat, prefix_tokens, level)
             if temperature == 0.0:
@@ -381,6 +423,24 @@ class NCMGenerator(nn.Module):
                 ids = torch.multinomial(
                     probabilities.reshape(-1, probabilities.shape[-1]), 1
                 ).view(batch_size, self.levels[level])
+            codes.append(ids)
+            contribution = self.codebooks[level](ids)
+            z_hat = z_hat + resize_sequence(contribution, self.seq_len)
+        return codes
+
+    @torch.no_grad()
+    def generate_latents(
+        self,
+        prefix_tokens: torch.Tensor,
+        temperature: float = 1.0,
+        top_k: int = 0,
+    ) -> torch.Tensor:
+        codes = self.generate_codes(prefix_tokens, temperature, top_k)
+        z_hat = torch.zeros(
+            codes[0].shape[0], self.seq_len, self.latent_dim,
+            device=codes[0].device,
+        )
+        for level, ids in enumerate(codes):
             contribution = self.codebooks[level](ids)
             z_hat = z_hat + resize_sequence(contribution, self.seq_len)
         return z_hat

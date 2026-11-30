@@ -1,0 +1,23 @@
+{
+  "quality_set": "teacher_pairs_quality_v1",
+  "policy": "Include accepted episodes whose complete action trace has one focused app.py write, tests after the final write, and a passing independent suite; exclude repeated or sample-specific writes.",
+  "accepted_episodes": 4,
+  "rows": 22,
+  "groups": [
+    "teacher:is_even:case0003",
+    "teacher:seed43:uppercase:case0001",
+    "teacher:seed47:uppercase:case0002",
+    "teacher:seed48:uppercase:case0002"
+  ],
+  "excluded_groups": {
+    "teacher:reverse:case0001": "Repeated an app.py write before running tests.",
+    "teacher:seed43:add:case0000": "Added a branch for the sampled (-2, -11) case after a generic fix; rejected as case-specific overfitting."
+  },
+  "source_sha256": {
+    "data/agent_workspace_teacher_pairs_v1.jsonl": "8f92cf198dba4bea672db007ddbf025e7cc992e5b64ed77a8cfad8133aa1f2ca",
+    "data/agent_workspace_teacher_pairs_v2.jsonl": "2b6d4589a3490bc86b396cc410ae7f537e820e6bc4778a799040170210f0b951",
+    "data/agent_workspace_teacher_pairs_v6.jsonl": "d002ff32accf82a2eeb62e02281107f1a5f6a630c19260126a2163bc89fc42ac",
+    "data/agent_workspace_teacher_pairs_v7.jsonl": "7eec6f13d121a4d18386059c2c0cdee52f5fd3456c926cd48c20ddf0c97303de"
+  },
+  "output_sha256": "0638ef2c4bb62230ec86db2195de70fba22b00f4a21c3ca31f4b27ffeedd814d"
+}

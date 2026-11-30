@@ -1,0 +1,91 @@
+{
+  "teacher_model": "qwen-teacher",
+  "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+  "seed": 50,
+  "groups_per_family": 1,
+  "families": [
+    "add",
+    "reverse",
+    "uppercase",
+    "is_even"
+  ],
+  "max_steps": 8,
+  "prefix_bytes": 510,
+  "seq_len": 256,
+  "temperature": 0.1,
+  "json_mode": true,
+  "accepted_episodes": 4,
+  "rejected_episodes": 0,
+  "rows": 18,
+  "unique_prompts": 18,
+  "episodes": [
+    {
+      "group": "teacher:seed50:add:case0000",
+      "status": "accepted",
+      "steps": 7,
+      "action_types": [
+        "read_file",
+        "write_file",
+        "read_file",
+        "run_tests",
+        "final"
+      ],
+      "blocked_action_types": [
+        "read_file"
+      ],
+      "invalid_actions": 1,
+      "completion_tokens": 910,
+      "elapsed_seconds": 611.39
+    },
+    {
+      "group": "teacher:seed50:reverse:case0001",
+      "status": "accepted",
+      "steps": 5,
+      "action_types": [
+        "read_file",
+        "write_file",
+        "run_tests",
+        "final"
+      ],
+      "blocked_action_types": [
+        "final"
+      ],
+      "invalid_actions": 0,
+      "completion_tokens": 426,
+      "elapsed_seconds": 339.02
+    },
+    {
+      "group": "teacher:seed50:uppercase:case0002",
+      "status": "accepted",
+      "steps": 5,
+      "action_types": [
+        "read_file",
+        "write_file",
+        "read_file",
+        "run_tests",
+        "final"
+      ],
+      "blocked_action_types": [],
+      "invalid_actions": 0,
+      "completion_tokens": 380,
+      "elapsed_seconds": 312.548
+    },
+    {
+      "group": "teacher:seed50:is_even:case0003",
+      "status": "accepted",
+      "steps": 5,
+      "action_types": [
+        "read_file",
+        "write_file",
+        "run_tests",
+        "final"
+      ],
+      "blocked_action_types": [
+        "write_file"
+      ],
+      "invalid_actions": 0,
+      "completion_tokens": 523,
+      "elapsed_seconds": 384.528
+    }
+  ]
+}
